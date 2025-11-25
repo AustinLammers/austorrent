@@ -1,0 +1,4 @@
+source_dir: .\source\
+download_dir: .\download
+search_period: 35
+desired_port: 8080

@@ -1,0 +1,233 @@
+use std::any::Any;
+use std::cmp::PartialEq;
+use std::fs;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::thread::{spawn, JoinHandle};
+use std::time::Duration;
+use bincode::config::{BigEndian, Configuration, Fixint};
+use bincode::{Decode, Encode};
+use serde::{Serialize, Deserialize};
+
+
+
+const DEFAULT_SEARCH_PERIOD: u32 = 30;
+const FILE_CHUNK_SIZE: u32 = 4096;
+pub const DEFAULT_PORT: u32 = 8000;
+
+
+#[derive(Serialize, Deserialize, Encode, Decode)]
+
+enum OPCODE {
+    REQ,
+    RES,
+    LST,
+}
+
+#[derive(Serialize, Deserialize, Encode, Decode)]
+struct TransferHeader {
+    destination: SocketAddr,
+    filename: String,
+    file_length: u32,
+    opcode: OPCODE,
+}
+
+impl TransferHeader {
+
+    pub fn new(dest: SocketAddr, filename: String, file_length: u32, opcode: OPCODE) -> Result<Self, String>{
+        if dest.to_string().len() == 0
+        || filename.len() == 0
+        {
+            return Err(format!("Some fields are invalid: dest={dest}, filename={filename}"));
+        }
+
+        Ok(TransferHeader{
+            destination: dest,
+            filename,
+            file_length,
+            opcode,
+        })
+
+    }
+}
+
+pub struct Config {
+    source_dir: PathBuf,
+    download_dir: PathBuf,
+    search_period: u32,
+    port: u32
+}
+
+impl Config {
+    pub fn new(download_dir: String, source_dir: String, period: u32, portno: u32) -> Result<Config, String> {
+
+        let download_path = PathBuf::from(&download_dir);
+        let source_path = PathBuf::from(&source_dir);
+
+        if download_path.exists() && (source_dir == "" || source_path.exists()) {
+            println!("found target directories");
+            Ok(Config {
+                source_dir: source_path,
+                download_dir: download_path,
+                search_period: period,
+                port: portno
+            })
+        }
+        else {
+            Err(String::from("One or more of the specified paths do not exist"))
+        }
+
+    }
+
+    pub fn source_dir(&self) -> &PathBuf {
+        &self.source_dir
+    }
+
+    pub fn download_dir(&self) -> &PathBuf {
+        &self.download_dir
+    }
+
+    pub fn search_period(&self) -> u32 {
+        self.search_period
+    }
+
+    pub fn port(&self) -> u32 {
+        self.port
+    }
+}
+
+pub fn read_config_from_file() -> Result<Config, String> {
+    let config_file_contents =
+        match fs::read_to_string("./config.txt") {
+            Ok(file) => file,
+            Err(_) => return Err(String::from("File not found"))
+        };
+
+    parse_config_contents(config_file_contents)
+
+}
+
+fn parse_config_contents(config_contents: String) -> Result<Config, String> {
+    let split_contents = config_contents.split('\n');
+
+    let mut source_dir = "";
+    let mut download_dir = "";
+    let mut search_period = DEFAULT_SEARCH_PERIOD;
+    let mut portno = DEFAULT_PORT;
+
+    for content in split_contents {
+        let pair = content.split(": ").collect::<Vec<&str>>();
+        let key = pair[0];
+        let value = pair[1].trim();
+        match key {
+            "source_dir" => {source_dir = value;},
+            "download_dir" => {download_dir = value;}
+            "search_period" => {search_period = value.parse::<u32>().unwrap_or(DEFAULT_SEARCH_PERIOD);}
+            "desired_port" => {portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT);}
+            _ => println!("Unkown key '{key}' with value '{value}' in config file")
+        };
+    }
+
+    println!("Parsed config params: source_dir={source_dir}, download_dir={download_dir}, search_period={search_period}, port number={portno}");
+    let config = match Config::new(String::from(download_dir), String::from(source_dir), search_period, portno) {
+        Ok(conf) => conf,
+        Err(err) => return Err(err)
+    };
+
+    Ok(config)
+
+}
+
+pub fn listen_for_connections(config : &Config) -> Result<(), String> {
+    let listener = match TcpListener::bind("localhost:8080") {
+        Ok(l) => l,
+        Err(e)=> return Err(String::from(format!("Error creating TCP listener: {}", e.to_string())))
+    };
+
+    println!("Listening for peers...");
+
+    loop {
+        let (stream, addr) : (TcpStream, SocketAddr) =
+            match listener.accept() {
+                Ok(c) => c,
+                Err(e) => return Err(format!("could not accept incoming connection: {}", e.to_string()))
+            };
+
+        dbg!(format!("Recieved connection from {addr}. creating new thread to pickup connection..."));
+
+        let new_thread = spawn(move || {
+            handle_connection()
+        });
+
+
+    }
+}
+
+fn handle_connection() {
+
+}
+
+impl PartialEq for OPCODE {
+    fn eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), String> {
+
+    let sock_addr = SocketAddr::new(from.parse().unwrap(), config.port() as u16);
+
+    let header = TransferHeader::new(sock_addr, filename, 0, OPCODE::REQ).expect("Could not create transfer header");
+
+    let mut stream = match TcpStream::connect(from) {
+        Ok(s) => s,
+        Err(e) => return Err(format!("Could not connect to client: {}", e.to_string()))
+    };
+
+    let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
+
+    let bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode request header");
+
+    stream.write_all(&bytes).expect("Could not send request header");
+
+    let mut recv_header: Vec<u8> = vec![0; size_of_val(&header)];
+    let mut header_reader = (&mut stream).take(size_of_val(&header) as u64);
+
+    let mut bytes_read = 0;
+    while bytes_read < size_of_val(&header) {
+        bytes_read = match header_reader.read(&mut recv_header) {
+            Ok(n) => bytes_read + n,
+            Err(e) => return Err(format!("Could not read header: {}", e.to_string()))
+        };
+    }
+
+    let recv_header = decode_header(recv_header, &trans_config);
+    if recv_header.opcode != OPCODE::RES {
+        return Err("Server Error recieved".to_string());
+    }
+    let file_handle = File::create(PathBuf::from(&header.filename)).expect("Could not open file");
+
+    write_file_from_stream(&recv_header, file_handle, &mut stream);
+
+    Ok(())
+
+}
+
+fn write_file_from_stream(header: &TransferHeader, file: File, stream: &mut TcpStream) {
+    let mut buf = vec![0; header.file_length as usize];
+    stream.read_to_end(&mut buf).expect("Could not read stream");
+
+    
+}
+
+fn decode_header(buf: Vec<u8>, trans_config: &Configuration<BigEndian, Fixint>) -> TransferHeader {
+    let header = bincode::decode_from_slice(&buf[..], *trans_config).expect("bad header");
+    header.0
+}
+
+pub fn send_file(filename: String) -> Result<(), String> {
+
+    Ok(())
+}

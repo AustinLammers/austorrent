@@ -1,0 +1,9 @@
+[package]
+name = "austorrent"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ctrlc = "3.4" # Or the latest version
+serde = { version = "1.0.228", features = ["derive"] }
+bincode = "2.0.1"
