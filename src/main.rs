@@ -33,9 +33,9 @@ fn run(args: &[String]) -> Result<(), String> {
     })
         .expect("Error setting Ctrl-C handler");
 
-
+    let config_copy = configuration.clone();
     let listener_thread =  spawn( move || {
-        listen_for_connections(&configuration).expect("Could not listen for connections");
+        listen_for_connections(&config_copy).expect("Could not listen for connections");
     });
 
     loop{
@@ -61,18 +61,25 @@ fn prompt_and_parse_command(config: &Config) -> Result<(), String> {
 
     io::stdin().read_line(&mut input);
 
-    let tokens: Vec<&str>= input.trim().split_whitespace().collect();
+    let tokens: Vec<&str> = input.trim().split_whitespace().collect();
 
     match tokens[0] {
-        "list" => {list(tokens[1..].to_vec())},
-        "req" => {request_file(tokens[1..].to_vec(), config)},
-        _ => Err(format!("Unknown command: {}", tokens[0]))
+        "list" => { list(tokens[1..].to_vec()) },
+        "req" => { request_file(tokens[1..].to_vec(), config) },
+        "exit" => {
+            Err("Exiting".to_string())
+        },
+        _ => {
+            println!("Unknown command: {}", tokens[0]);
+            Ok(())
+        }
     }
 }
 
 fn list(args: Vec<&str>) -> Result<(), String> {
     if args.len() < 1 {
-        return Err(String::from("Usage: list <files|neighbors>"));
+        println!("Usage: list <files|neighbors>");
+        return Ok(());
     }
 
     match args[0].trim() {
@@ -81,8 +88,11 @@ fn list(args: Vec<&str>) -> Result<(), String> {
         },
         "neighbors" => {
             list_neighbors();
+        },
+        _ => {
+            println!("Usage: list <files|neighbors>");
+            return Ok(());
         }
-        _ => return Err(String::from("Usage: list <files|neighbors>"))
     }
 
     Ok(())
@@ -90,10 +100,9 @@ fn list(args: Vec<&str>) -> Result<(), String> {
 
 fn request_file(args: Vec<&str>, config: &Config) -> Result<(), String> {
     if args.len() < 1 {
-        return Err(String::from("Usage: req <filename>"));
+        println!("Usage: req <filename>");
+        return Ok(());
     }
-
-
 
     file_transfer::get_file(args[0].to_string(), args[1].to_string(), config)
 }

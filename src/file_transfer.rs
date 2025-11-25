@@ -4,7 +4,7 @@ use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::{spawn, JoinHandle};
 use std::time::Duration;
 use bincode::config::{BigEndian, Configuration, Fixint};
@@ -36,16 +36,18 @@ struct TransferHeader {
 
 impl TransferHeader {
 
-    pub fn new(dest: SocketAddr, filename: String, file_length: u32, opcode: OPCODE) -> Result<Self, String>{
+    pub fn new(dest: SocketAddr, filename: &String, file_length: u32, opcode: OPCODE) -> Result<Self, String>{
         if dest.to_string().len() == 0
         || filename.len() == 0
         {
             return Err(format!("Some fields are invalid: dest={dest}, filename={filename}"));
         }
 
+
+
         Ok(TransferHeader{
             destination: dest,
-            filename,
+            filename: filename.to_string(),
             file_length,
             opcode,
         })
@@ -61,7 +63,25 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(download_dir: String, source_dir: String, period: u32, portno: u32) -> Result<Config, String> {
+
+}
+
+impl Config {
+
+    pub fn clone(&self) -> Config {
+        Config::new_with_paths(self.download_dir.clone(), self.source_dir.clone(), self.search_period.clone(), self.port.clone()).expect("could not create config from PathBufs")
+    }
+
+    pub fn new_with_paths(download_dir: PathBuf, source_dir: PathBuf, period: u32, portno: u32) -> Result<Config, String> {
+
+        Ok(Config {
+            source_dir,
+            download_dir,
+            search_period: period,
+            port: portno
+        })
+    }
+    pub fn new_with_strings(download_dir: String, source_dir: String, period: u32, portno: u32) -> Result<Config, String> {
 
         let download_path = PathBuf::from(&download_dir);
         let source_path = PathBuf::from(&source_dir);
@@ -131,7 +151,7 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
     }
 
     println!("Parsed config params: source_dir={source_dir}, download_dir={download_dir}, search_period={search_period}, port number={portno}");
-    let config = match Config::new(String::from(download_dir), String::from(source_dir), search_period, portno) {
+    let config = match Config::new_with_strings(String::from(download_dir), String::from(source_dir), search_period, portno) {
         Ok(conf) => conf,
         Err(err) => return Err(err)
     };
@@ -146,7 +166,7 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
         Err(e)=> return Err(String::from(format!("Error creating TCP listener: {}", e.to_string())))
     };
 
-    println!("Listening for peers...");
+    //println!("Listening for peers...");
 
     loop {
         let (stream, addr) : (TcpStream, SocketAddr) =
@@ -158,14 +178,14 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
         dbg!(format!("Recieved connection from {addr}. creating new thread to pickup connection..."));
 
         let new_thread = spawn(move || {
-            handle_connection()
+            handle_connection(stream)
         });
-
-
+        
     }
 }
 
-fn handle_connection() {
+//consume the stream
+fn handle_connection(stream: TcpStream) {
 
 }
 
@@ -179,7 +199,7 @@ pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), S
 
     let sock_addr = SocketAddr::new(from.parse().unwrap(), config.port() as u16);
 
-    let header = TransferHeader::new(sock_addr, filename, 0, OPCODE::REQ).expect("Could not create transfer header");
+    let header = TransferHeader::new(sock_addr, &filename, 0, OPCODE::REQ).expect("Could not create transfer header");
 
     let mut stream = match TcpStream::connect(from) {
         Ok(s) => s,
@@ -203,7 +223,7 @@ pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), S
         };
     }
 
-    let recv_header = decode_header(recv_header, &trans_config);
+    let recv_header = decode_header(&*recv_header, &trans_config);
     if recv_header.opcode != OPCODE::RES {
         return Err("Server Error recieved".to_string());
     }
@@ -215,19 +235,34 @@ pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), S
 
 }
 
-fn write_file_from_stream(header: &TransferHeader, file: File, stream: &mut TcpStream) {
-    let mut buf = vec![0; header.file_length as usize];
+fn write_file_from_stream(header: &TransferHeader, mut file: File, stream: &mut TcpStream) {
+    let mut buf = vec![0; header.file_length as usize + size_of_val(header)];
     stream.read_to_end(&mut buf).expect("Could not read stream");
 
-    
+    file.write(&buf).expect("Could not write to file");
 }
 
-fn decode_header(buf: Vec<u8>, trans_config: &Configuration<BigEndian, Fixint>) -> TransferHeader {
+fn decode_header(buf: &[u8], trans_config: &Configuration<BigEndian, Fixint>) -> TransferHeader {
     let header = bincode::decode_from_slice(&buf[..], *trans_config).expect("bad header");
     header.0
 }
 
-pub fn send_file(filename: String) -> Result<(), String> {
+pub fn send_file(stream: &mut TcpStream, filename: String) -> Result<(), String> {
+    let header = TransferHeader::new(stream.peer_addr().unwrap(), &filename, 0, OPCODE::RES).expect("Could not create transfer header");
 
+    let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
+
+    let mut header_bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode response header");
+
+    let mut file = File::open(PathBuf::from(&filename)).expect("Could not open file");
+    let file_meta = file.metadata().expect("Could not get file metadata");
+
+    let file_len = file_meta.len();
+    let mut file_bytes:Vec<u8> = vec![0; file_len as usize];
+    file.read_to_end(&mut file_bytes).expect("could not read file for sending");
+
+    header_bytes.append(&mut file_bytes);
+
+    stream.write_all(&header_bytes).expect("Could not send request header");
     Ok(())
 }
