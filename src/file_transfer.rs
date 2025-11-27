@@ -59,29 +59,27 @@ pub struct Config {
     source_dir: PathBuf,
     download_dir: PathBuf,
     search_period: u32,
-    port: u32
-}
-
-impl Config {
-
+    my_port: u32,
+    other_port: u32 // this should be removed later
 }
 
 impl Config {
 
     pub fn clone(&self) -> Config {
-        Config::new_with_paths(self.download_dir.clone(), self.source_dir.clone(), self.search_period.clone(), self.port.clone()).expect("could not create config from PathBufs")
+        Config::new_with_paths(self.download_dir.clone(), self.source_dir.clone(), self.search_period.clone(), self.my_port.clone(), self.other_port.clone()).expect("could not create config from PathBufs")
     }
 
-    pub fn new_with_paths(download_dir: PathBuf, source_dir: PathBuf, period: u32, portno: u32) -> Result<Config, String> {
+    pub fn new_with_paths(download_dir: PathBuf, source_dir: PathBuf, period: u32, my_portno: u32, other_portno: u32) -> Result<Config, String> {
 
         Ok(Config {
             source_dir,
             download_dir,
             search_period: period,
-            port: portno
+            my_port: my_portno,
+            other_port: other_portno
         })
     }
-    pub fn new_with_strings(download_dir: String, source_dir: String, period: u32, portno: u32) -> Result<Config, String> {
+    pub fn new_with_strings(download_dir: String, source_dir: String, period: u32, my_portno: u32, other_portno: u32) -> Result<Config, String> {
 
         let download_path = PathBuf::from(&download_dir);
         let source_path = PathBuf::from(&source_dir);
@@ -92,8 +90,8 @@ impl Config {
                 source_dir: source_path,
                 download_dir: download_path,
                 search_period: period,
-                port: portno
-            })
+                my_port: my_portno,
+                other_port: other_portno            })
         }
         else {
             Err(String::from("One or more of the specified paths do not exist"))
@@ -113,8 +111,12 @@ impl Config {
         self.search_period
     }
 
-    pub fn port(&self) -> u32 {
-        self.port
+    pub fn my_port(&self) -> u32 {
+        self.my_port
+    }
+
+    pub fn other_port(&self) -> u32 {
+        self.other_port
     }
 }
 
@@ -135,7 +137,8 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
     let mut source_dir = "";
     let mut download_dir = "";
     let mut search_period = DEFAULT_SEARCH_PERIOD;
-    let mut portno = DEFAULT_PORT;
+    let mut my_portno = DEFAULT_PORT;
+    let mut other_portno = DEFAULT_PORT + 1;
 
     for content in split_contents {
         let pair = content.split(": ").collect::<Vec<&str>>();
@@ -145,13 +148,14 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
             "source_dir" => {source_dir = value;},
             "download_dir" => {download_dir = value;}
             "search_period" => {search_period = value.parse::<u32>().unwrap_or(DEFAULT_SEARCH_PERIOD);}
-            "desired_port" => {portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT);}
+            "my_port" => {my_portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT);}
+            "other_port" => {other_portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT+1);}
             _ => println!("Unkown key '{key}' with value '{value}' in config file")
         };
     }
 
-    println!("Parsed config params: source_dir={source_dir}, download_dir={download_dir}, search_period={search_period}, port number={portno}");
-    let config = match Config::new_with_strings(String::from(download_dir), String::from(source_dir), search_period, portno) {
+    println!("Parsed config params: source_dir={source_dir}, download_dir={download_dir}, search_period={search_period}, my port number={my_portno}, looking to port={other_portno}");
+    let config = match Config::new_with_strings(String::from(download_dir), String::from(source_dir), search_period, my_portno, other_portno) {
         Ok(conf) => conf,
         Err(err) => return Err(err)
     };
@@ -161,7 +165,8 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
 }
 
 pub fn listen_for_connections(config : &Config) -> Result<(), String> {
-    let listener = match TcpListener::bind("localhost:8080") {
+    let port = config.my_port();
+    let listener = match TcpListener::bind(format!("127.0.0.1:{port}")) {
         Ok(l) => l,
         Err(e)=> return Err(String::from(format!("Error creating TCP listener: {}", e.to_string())))
     };
@@ -175,7 +180,7 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
                 Err(e) => return Err(format!("could not accept incoming connection: {}", e.to_string()))
             };
 
-        dbg!(format!("Recieved connection from {addr}. creating new thread to pickup connection..."));
+        dbg!("Recieved connection, creating new thread to pickup connection...");
 
         let new_thread = spawn(move || {
             handle_connection(stream)
@@ -185,8 +190,15 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
 }
 
 //consume the stream
-fn handle_connection(stream: TcpStream) {
+fn handle_connection(mut stream: TcpStream) {
 
+    let mut header_bytes: Vec<u8>= vec!(0; size_of::<TransferHeader>());
+    stream.read(&mut header_bytes[..]).expect("could not initial header");
+    let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
+
+    let header = decode_header(&header_bytes[..], &trans_config);
+
+    send_file(&mut stream, header.filename).expect("could not send file");
 }
 
 impl PartialEq for OPCODE {
@@ -197,13 +209,15 @@ impl PartialEq for OPCODE {
 
 pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), String> {
 
-    let sock_addr = SocketAddr::new(from.parse().unwrap(), config.port() as u16);
+    let sock_addr = SocketAddr::new(from.parse().unwrap(), config.other_port() as u16);
 
     let header = TransferHeader::new(sock_addr, &filename, 0, OPCODE::REQ).expect("Could not create transfer header");
 
-    let mut stream = match TcpStream::connect(from) {
+    let mut stream = match TcpStream::connect(sock_addr) {
         Ok(s) => s,
-        Err(e) => return Err(format!("Could not connect to client: {}", e.to_string()))
+        Err(e) => {println!("Could not connect to client: {}", e.to_string());
+        return Err(String::from("Could not connect to client"))
+        }
     };
 
     let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
