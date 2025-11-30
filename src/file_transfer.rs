@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::cmp::PartialEq;
-use std::fs;
+use std::{fs, io};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -14,15 +14,12 @@ use serde::{Serialize, Deserialize};
 
 
 const DEFAULT_SEARCH_PERIOD: u32 = 30;
-const FILE_CHUNK_SIZE: u32 = 4096;
+const FILE_CHUNK_SIZE: usize = 4096;
 pub const DEFAULT_PORT: u32 = 8000;
 pub const TRANSFER_HEADER_MAX_SIZE: usize = 128;
-pub const END_OF_HEADER_SYNC: u32 = 0x1acffc1d;
-
-pub const END_OF_HEADER_SYNC_0: u8 = (END_OF_HEADER_SYNC >> 24 & 0xff) as u8;
-pub const END_OF_HEADER_SYNC_1: u8 = (END_OF_HEADER_SYNC >> 16 & 0xff) as u8;
-pub const END_OF_HEADER_SYNC_2: u8 = (END_OF_HEADER_SYNC >> 8 & 0xff) as u8;
-pub const END_OF_HEADER_SYNC_3: u8 = (END_OF_HEADER_SYNC & 0xff) as u8;
+pub const END_OF_HEADER_SYNC: &[u8] = &[0x1a, 0xcf, 0xfc, 0x1d];
+pub const END_OF_HEADER_SYNC_SIZE: usize = 4;
+pub const END_OF_HEADER_WORD: u32 = ((END_OF_HEADER_SYNC[0] as u32) << 24) | ((END_OF_HEADER_SYNC[1] as u32) << 16) | ((END_OF_HEADER_SYNC[2] as u32) << 8) | (END_OF_HEADER_SYNC[3] as u32);
 
 
 #[derive(Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
@@ -36,14 +33,13 @@ enum OPCODE {
 #[derive(Serialize, Deserialize, Encode, Decode)]
 struct TransferHeader {
     filename: String,
-    file_length: u32,
+    file_length: usize,
     opcode: OPCODE,
-    eoh: u32
 }
 
 impl TransferHeader {
 
-    pub fn new(filename: &String, file_length: u32, opcode: OPCODE) -> Result<Self, String>{
+    pub fn new(filename: &String, file_length: usize, opcode: OPCODE) -> Result<Self, String>{
         if filename.len() == 0
         {
             return Err(format!("Some fields are invalid, filename={filename}"));
@@ -53,7 +49,6 @@ impl TransferHeader {
             filename: filename.to_string(),
             file_length,
             opcode,
-            eoh: END_OF_HEADER_SYNC
         })
 
     }
@@ -205,14 +200,15 @@ fn handle_connection(mut stream: TcpStream, config: &Config) {
     let header = decode_header(&header_bytes[..], &trans_config);
 
     send_file(&mut stream, header.filename, config).expect("could not send file");
+
+    println!("Connection with {} closed.", stream.peer_addr().unwrap());
 }
 
 fn find_eoh(buf: &[u8]) -> Result<usize, String> {
-    let sync_pattern: Vec<u8> = vec![{END_OF_HEADER_SYNC_0, END_OF_HEADER_SYNC_1, END_OF_HEADER_SYNC_2, END_OF_HEADER_SYNC_3}];
-    if let Some(index) = buf.windows(size_of_val(&END_OF_HEADER_SYNC)).position(|window| window == TRANSFER_HEADER_MAX_SIZE) {
-        println!("Found pattern at byte index: {}", index);
+    if let Some(index) = buf.windows(END_OF_HEADER_SYNC_SIZE).position(|window| window == END_OF_HEADER_SYNC) {
+        Ok(index)
     } else {
-        println!("Could not find pattern.");
+        Err(String::from("Does not conatin EOH"))
     }
 }
 
@@ -229,42 +225,84 @@ pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), S
         }
     };
 
+    stream.set_read_timeout(Some(Duration::from_millis(1000))).expect("Could not set read timeout");
+
     let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
 
     let bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode request header");
 
     stream.write_all(&bytes).expect("Could not send request header");
 
-    let mut recv_header: Vec<u8> = vec![0; TRANSFER_HEADER_MAX_SIZE];
-    let mut header_reader = (&mut stream).take(size_of_val(&header) as u64);
+    let mut recv_buf: Vec<u8> = vec![0; TRANSFER_HEADER_MAX_SIZE];
+    //let mut header_reader = (&mut stream).take(TRANSFER_HEADER_MAX_SIZE as u64);
 
+    let mut total_bytes_read = 0;
     let mut bytes_read = 0;
-    while bytes_read < TRANSFER_HEADER_MAX_SIZE {
-        bytes_read = match header_reader.read(&mut recv_header) {
-            Ok(n) => bytes_read + n,
-            Err(e) => return Err(format!("Could not read header: {}", e.to_string()))
-        };
+    while (total_bytes_read < TRANSFER_HEADER_MAX_SIZE && bytes_read > 0) || total_bytes_read == 0 {
+        total_bytes_read = match stream.read(&mut recv_buf[total_bytes_read..]) {
+            Ok(n) => {
+                bytes_read = n;
+                total_bytes_read + n
+            },
+            Err(e) => {
+
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                    bytes_read = 0;
+                    continue;
+                }
+
+                return Err(format!("Could not read header: {}", e.to_string()))
+            }
+        }
     }
 
-    let recv_header = decode_header(&*recv_header, &trans_config);
+    let eoh_idx = find_eoh(&recv_buf).expect("Could not find EOH");
+
+    let eoh_idx = eoh_idx + END_OF_HEADER_SYNC_SIZE;
+
+    let recv_header = decode_header(&recv_buf[..eoh_idx], &trans_config);
     if recv_header.opcode != OPCODE::RES {
         return Err("Server Error recieved".to_string());
     }
 
     let filepath = PathBuf::from(format!("{}\\{}", config.download_dir().to_str().expect("could not get source path string"), filename));
-    let file_handle = File::create(PathBuf::from(&header.filename)).expect("Could not open file");
+    let file_handle = File::create(PathBuf::from(&filepath)).expect("Could not open file");
 
-    write_file_from_stream(&recv_header, file_handle, &mut stream);
+    write_file_from_stream(&recv_header, &recv_buf[eoh_idx..], file_handle, &mut stream);
 
     Ok(())
 
 }
 
-fn write_file_from_stream(header: &TransferHeader, mut file: File, stream: &mut TcpStream) {
-    let mut buf = vec!();
-    stream.read_to_end(&mut buf).expect("Could not read stream");
+fn write_file_from_stream(header: &TransferHeader, buffer: &[u8], mut file: File, stream: &mut TcpStream) {
 
-    file.write(&buf).expect("Could not write to file");
+    let mut buf:Vec<u8> = vec!(0; FILE_CHUNK_SIZE);
+    buf.write(buffer).expect("Could not copy buffer");
+    let mut num_read = buffer.len();
+    let mut total_bytes_read = num_read;
+
+    while num_read > 0 {
+        file.write(&buf[..num_read]).expect("Could not write to file");
+
+        match stream.read(&mut *buf) {
+            Ok(n) => {
+                num_read = n;
+                total_bytes_read += n
+            },
+            Err(e) => {
+
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
+                    num_read = 0;
+
+                }
+
+                println!("Could not read stream");
+                break;
+            }
+        }
+
+    }
+
 }
 
 fn decode_header(buf: &[u8], trans_config: &Configuration<BigEndian, Fixint>) -> TransferHeader {
@@ -273,23 +311,36 @@ fn decode_header(buf: &[u8], trans_config: &Configuration<BigEndian, Fixint>) ->
 }
 
 pub fn send_file(stream: &mut TcpStream, filename: String, config: &Config) -> Result<(), String> {
-    let header = TransferHeader::new(&filename, 0, OPCODE::RES).expect("Could not create transfer header");
+
 
     let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
-
-    let mut header_bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode response header");
 
     let filepath = PathBuf::from(format!("{}\\{}", config.source_dir().to_str().expect("could not get source path string"), filename));
 
     let mut file = File::open(PathBuf::from(&filepath)).expect("Could not open file");
     let file_meta = file.metadata().expect("Could not get file metadata");
+    let file_len: usize = file_meta.len() as usize;
 
-    let file_len = file_meta.len();
-    let mut file_bytes:Vec<u8> = vec!();
-    file.read_to_end(&mut file_bytes).expect("could not read file for sending");
+    let header = TransferHeader::new(&filename, file_len, OPCODE::RES).expect("Could not create transfer header");
+    let mut header_bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode response header");
 
-    header_bytes.append(&mut file_bytes);
+    header_bytes.append(&mut Vec::from(END_OF_HEADER_SYNC.clone()));
 
     stream.write_all(&header_bytes).expect("Could not send request header");
+
+    let mut file_bytes:Vec<u8> = vec!(0; FILE_CHUNK_SIZE);
+    let mut num_read = file.read(&mut *file_bytes).expect("Could not read file");
+
+    while num_read > 0 {
+        stream.write(&file_bytes[..num_read]).expect("Could not write to file");
+
+        num_read = file.read(&mut *file_bytes).expect("Could not read file");
+    }
+
+    let mut bytes: Vec<u8> = vec![0; TRANSFER_HEADER_MAX_SIZE];
+
+    while(stream.read(&mut *bytes).unwrap() != 0) { // wait for connection to close
+    }
+
     Ok(())
 }
