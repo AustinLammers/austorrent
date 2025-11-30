@@ -82,11 +82,12 @@ pub fn get_new_peer_list(port: u16, search_cadence: u32) -> Arc<Mutex<Vec<Peer>>
 
 fn find_peers(peer_list_mut: Arc<Mutex<Vec<Peer>>>, port: u16, search_cadence: u32) {
     let broadcast_addr = format!("{}:{UDP_DISCOVERY_PORT}", Ipv4Addr::BROADCAST);
-    let udp_socket = UdpSocket::bind(format!("0.0.0.0:{UDP_DISCOVERY_PORT}")).expect("could not bind to broadcast address");
+    let udp_socket = UdpSocket::bind(format!("{}:{UDP_DISCOVERY_PORT}", local_ip().expect("could not get local ip"))).expect("could not bind to broadcast address");
     udp_socket.set_broadcast(true).expect("could not set broadcast option");
     udp_socket.set_read_timeout(Some(Duration::from_secs(search_cadence as u64))).expect("could not set read timeout");
     udp_socket.connect(broadcast_addr).expect("could not connect to broadcast address");
 
+    dbg!(&udp_socket);
     send_discovery_header(&udp_socket, port, DiscoveryType::INITIAL); // intitial broadcast
 
     loop {
@@ -147,6 +148,7 @@ fn send_discovery_header(udp_socket: &UdpSocket, open_port: u16, discovery_type:
 
     let header_bytes = bincode::encode_to_vec(&discovery_header, trans_config).expect("Could not encode discovery header");
     dbg!(&header_bytes);
+    dbg!(&udp_socket);
     udp_socket.send(&header_bytes[..]).expect("could not send discovery header");
 
 }
