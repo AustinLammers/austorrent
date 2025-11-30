@@ -83,7 +83,7 @@ fn prompt_and_parse_command(config: &Config, peer_list: Arc<Mutex<Vec<Peer>>>) -
 
 fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<Peer>>>) -> Result<(), String> {
     if args.len() < 1 {
-        println!("Usage: list <files|neighbors>");
+        println!("Usage: list <files|peers>");
         return Ok(());
     }
 
@@ -91,11 +91,11 @@ fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<Peer>>>) -> Result<(), String>
         "files" => {
             list_files(peer_list.clone());
         },
-        "neighbors" => {
-            list_neighbors(peer_list.clone());
+        "peers" => {
+            list_peers(peer_list.clone());
         },
         _ => {
-            println!("Usage: list <files|neighbors>");
+            println!("Usage: list <files|peers>");
             return Ok(());
         }
     }
@@ -117,10 +117,14 @@ fn list_files(peer_list: Arc<Mutex<Vec<Peer>>>) {
 
 }
 
-fn list_neighbors(peer_list: Arc<Mutex<Vec<Peer>>>) {
+fn list_peers(peer_list: Arc<Mutex<Vec<Peer>>>) {
 
-    println!("Available neighbors:");
-    for peer in peer_list.lock().unwrap().iter() {
+    let list = peer_list.lock().unwrap();
+    if list.len() == 0 {
+        println!("No peers found on this network");
+    }
+    println!("Available peers:");
+    for peer in list.iter() {
         println!("{} at address '{}'", peer.name(), peer.ip());
     }
 }

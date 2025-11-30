@@ -81,19 +81,19 @@ pub fn get_new_peer_list(port: u16, search_cadence: u32) -> Arc<Mutex<Vec<Peer>>
 }
 
 fn find_peers(peer_list_mut: Arc<Mutex<Vec<Peer>>>, port: u16, search_cadence: u32) {
-    let broadcast_addr = format!("{}:{UDP_DISCOVERY_PORT}", Ipv4Addr::BROADCAST);
+
     let udp_socket = UdpSocket::bind(format!("{}:{UDP_DISCOVERY_PORT}", local_ip().expect("could not get local ip"))).expect("could not bind to broadcast address");
     udp_socket.set_broadcast(true).expect("could not set broadcast option");
     udp_socket.set_read_timeout(Some(Duration::from_secs(search_cadence as u64))).expect("could not set read timeout");
-    udp_socket.connect(broadcast_addr).expect("could not connect to broadcast address");
+    //udp_socket.connect(broadcast_addr).expect("could not connect to broadcast address");
 
-    dbg!(&udp_socket);
+    //dbg!(&udp_socket);
     send_discovery_header(&udp_socket, port, DiscoveryType::INITIAL); // intitial broadcast
 
     loop {
         let mut buf = [0; DISCOVERY_HEADER_MAX_SIZE];
-        let recvd_num = match udp_socket.recv(&mut buf) {
-            Ok(num) => num,
+        let recvd_num = match udp_socket.recv_from(&mut buf) {
+            Ok((num, _)) => num,
             Err(e) => {
 
                 if e.kind() != io::ErrorKind::TimedOut && e.kind() != io::ErrorKind::WouldBlock {
@@ -124,6 +124,11 @@ fn decode_discovery_header(buf: &[u8], trans_config: &Configuration<BigEndian, F
 
 fn proc_peer_entry(peer_entry: Peer, peer_list_mut: Arc<Mutex<Vec<Peer>>>) -> bool {
     let mut peer_list = peer_list_mut.lock().expect("could not unlock peer list for peer addition");
+    let my_name = gethostname().to_str().expect("Couldn't get gethostname").to_owned().to_string();
+
+    if peer_entry.name == my_name  {
+        return false;
+    }
 
     if let Some(_) = peer_list.iter().find(|p| p.name() == peer_entry.name()) {
         false
@@ -149,6 +154,6 @@ fn send_discovery_header(udp_socket: &UdpSocket, open_port: u16, discovery_type:
     let header_bytes = bincode::encode_to_vec(&discovery_header, trans_config).expect("Could not encode discovery header");
     dbg!(&header_bytes);
     dbg!(&udp_socket);
-    udp_socket.send(&header_bytes[..]).expect("could not send discovery header");
+    udp_socket.send_to(&header_bytes[..], format!("{}:{UDP_DISCOVERY_PORT}", Ipv4Addr::BROADCAST)).expect("could not send discovery header");
 
 }
