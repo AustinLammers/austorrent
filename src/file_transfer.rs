@@ -180,7 +180,7 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
                 Err(e) => return Err(format!("could not accept incoming connection: {}", e.to_string()))
             };
 
-        dbg!("Recieved connection, creating new thread to pickup connection...");
+        
 
         let config_copy = config.clone();
         let new_thread = spawn(move || {
@@ -276,8 +276,9 @@ pub fn get_file(filename: String, from: String, config: &Config) -> Result<(), S
 
 fn write_file_from_stream(header: &TransferHeader, buffer: &[u8], mut file: File, stream: &mut TcpStream) {
 
-    let mut buf:Vec<u8> = vec!(0; FILE_CHUNK_SIZE);
-    buf.write(buffer).expect("Could not copy buffer");
+    let mut buf:Vec<u8> = Vec::from(buffer);
+    buf.resize(FILE_CHUNK_SIZE, 0);
+
     let mut num_read = buffer.len();
     let mut total_bytes_read = num_read;
 
@@ -293,7 +294,7 @@ fn write_file_from_stream(header: &TransferHeader, buffer: &[u8], mut file: File
 
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut {
                     num_read = 0;
-
+                    continue;
                 }
 
                 println!("Could not read stream");
