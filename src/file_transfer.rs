@@ -54,6 +54,7 @@ impl TransferHeader {
     }
 }
 
+#[derive(Debug)]
 pub struct Config {
     source_dir: PathBuf,
     download_dir: PathBuf,
@@ -84,7 +85,8 @@ impl Config {
         let source_path = PathBuf::from(&source_dir);
 
         if download_path.exists() && (source_dir == "" || source_path.exists()) {
-            println!("found target directories");
+            dbg!(&download_path);
+            dbg!(&source_path);
             Ok(Config {
                 source_dir: source_path,
                 download_dir: download_path,
@@ -153,11 +155,13 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
         };
     }
 
-    println!("Parsed config params: source_dir={source_dir}, download_dir={download_dir}, search_period={search_period}, my port number={my_portno}, looking to port={other_portno}");
+
     let config = match Config::new_with_strings(String::from(download_dir), String::from(source_dir), search_period, my_portno, other_portno) {
         Ok(conf) => conf,
         Err(err) => return Err(err)
     };
+
+    dbg!(&config);
 
     Ok(config)
 
@@ -165,13 +169,13 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
 
 pub fn listen_for_connections(config : &Config) -> Result<(), String> {
     let port = config.my_port();
-    let listener = match TcpListener::bind(format!("127.0.0.1:{port}")) {
+    let listener = match TcpListener::bind(format!("0.0.0.0:{port}")) {
         Ok(l) => l,
         Err(e)=> return Err(String::from(format!("Error creating TCP listener: {}", e.to_string())))
     };
 
     let bound_addr = listener.local_addr().expect("could not get local address");
-    println!("Listening for peers on {bound_addr}...");
+    dbg!(&bound_addr);
 
     loop {
         let (stream, addr) : (TcpStream, SocketAddr) =
@@ -180,7 +184,7 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
                 Err(e) => return Err(format!("could not accept incoming connection: {}", e.to_string()))
             };
 
-        
+
 
         let config_copy = config.clone();
         let new_thread = spawn(move || {

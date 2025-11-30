@@ -9,6 +9,15 @@ pub mod file_transfer;
 
 const THREAD_LIST: Vec<JoinHandle<()>> = Vec::new();
 
+const WELCOME_BANNER: &str =
+    " █████╗ ██╗   ██╗███████╗████████╗ ██████╗ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗
+██╔══██╗██║   ██║██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗██╔══██╗██╔════╝████╗  ██║╚══██╔══╝
+███████║██║   ██║███████╗   ██║   ██║   ██║██████╔╝██████╔╝█████╗  ██╔██╗ ██║   ██║
+██╔══██║██║   ██║╚════██║   ██║   ██║   ██║██╔══██╗██╔══██╗██╔══╝  ██║╚██╗██║   ██║
+██║  ██║╚██████╔╝███████║   ██║   ╚██████╔╝██║  ██║██║  ██║███████╗██║ ╚████║   ██║
+╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝   ╚═╝
+                                                                                     ";
+
 fn main() -> Result<(), u32> {
     let args: Vec<String> = env::args().collect();
     if let Err(e) = run(&args) {
@@ -37,6 +46,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let listener_thread =  spawn( move || {
         listen_for_connections(&config_copy).expect("Could not listen for connections");
     });
+
+    println!("{}", WELCOME_BANNER);
 
     loop{
         match prompt_and_parse_command(&configuration) {
