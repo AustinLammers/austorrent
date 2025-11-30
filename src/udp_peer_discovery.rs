@@ -152,8 +152,7 @@ fn send_discovery_header(udp_socket: &UdpSocket, open_port: u16, discovery_type:
     let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
 
     let header_bytes = bincode::encode_to_vec(&discovery_header, trans_config).expect("Could not encode discovery header");
-    dbg!(&header_bytes);
-    dbg!(&udp_socket);
+
     udp_socket.send_to(&header_bytes[..], format!("{}:{UDP_DISCOVERY_PORT}", Ipv4Addr::BROADCAST)).expect("could not send discovery header");
 
 }

@@ -174,7 +174,7 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
     };
 
     let bound_addr = listener.local_addr().expect("could not get local address");
-    dbg!(&bound_addr);
+    //dbg!(&bound_addr);
 
     loop {
         let (stream, _addr) : (TcpStream, SocketAddr) =

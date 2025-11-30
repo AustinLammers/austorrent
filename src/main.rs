@@ -42,6 +42,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let peer_list = get_new_peer_list(configuration.my_port(), configuration.search_period());
 
     println!("{}", WELCOME_BANNER);
+    println!("exposing files in directory: {}", configuration.source_dir().to_str().unwrap());
+    println!("requested files will be downloaded to: {}", configuration.download_dir().to_str().unwrap());
 
     loop{
         match prompt_and_parse_command(&configuration, peer_list.clone()) {
@@ -122,10 +124,11 @@ fn list_peers(peer_list: Arc<Mutex<Vec<Peer>>>) {
     let list = peer_list.lock().unwrap();
     if list.len() == 0 {
         println!("No peers found on this network");
+        return;
     }
     println!("Available peers:");
     for peer in list.iter() {
-        println!("{} at address '{}'", peer.name(), peer.ip());
+        println!("{} at address '{}:{}'", peer.name(), peer.ip(), peer.port());
     }
 }
 
