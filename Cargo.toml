@@ -7,3 +7,5 @@ edition = "2024"
 ctrlc = "3.4" # Or the latest version
 serde = { version = "1.0.228", features = ["derive"] }
 bincode = "2.0.1"
+local-ip-address = "0.6.5"
+gethostname = "1.1.0"

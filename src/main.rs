@@ -1,13 +1,12 @@
 use std::{env, io};
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::thread::{spawn, JoinHandle};
 use crate::file_transfer::{read_config_from_file, Config, listen_for_connections};
-use ctrlc;
+use crate::udp_peer_discovery::{get_new_peer_list, Peer};
 
 pub mod file_transfer;
-
-const THREAD_LIST: Vec<JoinHandle<()>> = Vec::new();
+mod udp_peer_discovery;
 
 const WELCOME_BANNER: &str =
     " █████╗ ██╗   ██╗███████╗████████╗ ██████╗ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗
@@ -17,7 +16,6 @@ const WELCOME_BANNER: &str =
 ██║  ██║╚██████╔╝███████║   ██║   ╚██████╔╝██║  ██║██║  ██║███████╗██║ ╚████║   ██║
 ╚═╝  ╚═╝ ╚═════╝ ╚══════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═══╝   ╚═╝
                                                                                      ";
-
 fn main() -> Result<(), u32> {
     let args: Vec<String> = env::args().collect();
     if let Err(e) = run(&args) {
@@ -34,48 +32,44 @@ fn run(args: &[String]) -> Result<(), String> {
             Err(e) => return Err(e)
         };
 
-    ctrlc::set_handler(move || {
-        // Send a message through the channel when Ctrl+C is pressed
-        for thread in THREAD_LIST {
-            thread.join().expect("Could not join thread");
-        }
-    })
-        .expect("Error setting Ctrl-C handler");
+    let thread_list: Vec<JoinHandle<()>> = Vec::new();
 
     let config_copy = configuration.clone();
     let listener_thread =  spawn( move || {
         listen_for_connections(&config_copy).expect("Could not listen for connections");
     });
 
+    let peer_list = get_new_peer_list(configuration.my_port(), configuration.search_period());
+
     println!("{}", WELCOME_BANNER);
 
     loop{
-        match prompt_and_parse_command(&configuration) {
+        match prompt_and_parse_command(&configuration, peer_list.clone()) {
             Ok(_) => (),
             Err(e) => break
         };
     }
 
     listener_thread.join().expect("Could not join thread");
-    for thread in THREAD_LIST {
+    for thread in thread_list {
         thread.join().expect("Could not join thread");
     }
 
     Ok(())
 }
 
-fn prompt_and_parse_command(config: &Config) -> Result<(), String> {
+fn prompt_and_parse_command(config: &Config, peer_list: Arc<Mutex<Vec<Peer>>>) -> Result<(), String> {
     let mut input: String = String::new();
 
     print!("$> ");
     io::stdout().flush().unwrap();
 
-    io::stdin().read_line(&mut input);
+    let _ = io::stdin().read_line(&mut input).expect("could not read command");
 
     let tokens: Vec<&str> = input.trim().split_whitespace().collect();
 
     match tokens[0] {
-        "list" => { list(tokens[1..].to_vec()) },
+        "list" => { list(tokens[1..].to_vec(), peer_list.clone()) },
         "req" => { request_file(tokens[1..].to_vec(), config) },
         "exit" => {
             Err("Exiting".to_string())
@@ -87,7 +81,7 @@ fn prompt_and_parse_command(config: &Config) -> Result<(), String> {
     }
 }
 
-fn list(args: Vec<&str>) -> Result<(), String> {
+fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<Peer>>>) -> Result<(), String> {
     if args.len() < 1 {
         println!("Usage: list <files|neighbors>");
         return Ok(());
@@ -95,10 +89,10 @@ fn list(args: Vec<&str>) -> Result<(), String> {
 
     match args[0].trim() {
         "files" => {
-            list_files();
+            list_files(peer_list.clone());
         },
         "neighbors" => {
-            list_neighbors();
+            list_neighbors(peer_list.clone());
         },
         _ => {
             println!("Usage: list <files|neighbors>");
@@ -119,12 +113,16 @@ fn request_file(args: Vec<&str>, config: &Config) -> Result<(), String> {
 }
 
 
-fn list_files() {
+fn list_files(peer_list: Arc<Mutex<Vec<Peer>>>) {
 
 }
 
-fn list_neighbors() {
+fn list_neighbors(peer_list: Arc<Mutex<Vec<Peer>>>) {
 
+    println!("Available neighbors:");
+    for peer in peer_list.lock().unwrap().iter() {
+        println!("{} at address '{}'", peer.name(), peer.ip());
+    }
 }
 
 

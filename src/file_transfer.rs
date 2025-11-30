@@ -1,11 +1,10 @@
-use std::any::Any;
 use std::cmp::PartialEq;
 use std::{fs, io};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::thread::{spawn, JoinHandle};
+use std::path::{PathBuf};
+use std::thread::{spawn};
 use std::time::Duration;
 use bincode::config::{BigEndian, Configuration, Fixint};
 use bincode::{Decode, Encode};
@@ -15,7 +14,7 @@ use serde::{Serialize, Deserialize};
 
 const DEFAULT_SEARCH_PERIOD: u32 = 30;
 const FILE_CHUNK_SIZE: usize = 4096;
-pub const DEFAULT_PORT: u32 = 8000;
+pub const DEFAULT_PORT: u16 = 8000;
 pub const TRANSFER_HEADER_MAX_SIZE: usize = 128;
 pub const END_OF_HEADER_SYNC: &[u8] = &[0x1a, 0xcf, 0xfc, 0x1d];
 pub const END_OF_HEADER_SYNC_SIZE: usize = 4;
@@ -59,8 +58,8 @@ pub struct Config {
     source_dir: PathBuf,
     download_dir: PathBuf,
     search_period: u32,
-    my_port: u32,
-    other_port: u32 // this should be removed later
+    my_port: u16,
+    other_port: u16 // this should be removed later
 }
 
 impl Config {
@@ -69,7 +68,7 @@ impl Config {
         Config::new_with_paths(self.download_dir.clone(), self.source_dir.clone(), self.search_period.clone(), self.my_port.clone(), self.other_port.clone()).expect("could not create config from PathBufs")
     }
 
-    pub fn new_with_paths(download_dir: PathBuf, source_dir: PathBuf, period: u32, my_portno: u32, other_portno: u32) -> Result<Config, String> {
+    pub fn new_with_paths(download_dir: PathBuf, source_dir: PathBuf, period: u32, my_portno: u16, other_portno: u16) -> Result<Config, String> {
 
         Ok(Config {
             source_dir,
@@ -79,7 +78,7 @@ impl Config {
             other_port: other_portno
         })
     }
-    pub fn new_with_strings(download_dir: String, source_dir: String, period: u32, my_portno: u32, other_portno: u32) -> Result<Config, String> {
+    pub fn new_with_strings(download_dir: String, source_dir: String, period: u32, my_portno: u16, other_portno: u16) -> Result<Config, String> {
 
         let download_path = PathBuf::from(&download_dir);
         let source_path = PathBuf::from(&source_dir);
@@ -112,11 +111,11 @@ impl Config {
         self.search_period
     }
 
-    pub fn my_port(&self) -> u32 {
+    pub fn my_port(&self) -> u16 {
         self.my_port
     }
 
-    pub fn other_port(&self) -> u32 {
+    pub fn other_port(&self) -> u16 {
         self.other_port
     }
 }
@@ -149,8 +148,8 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
             "source_dir" => {source_dir = value;},
             "download_dir" => {download_dir = value;}
             "search_period" => {search_period = value.parse::<u32>().unwrap_or(DEFAULT_SEARCH_PERIOD);}
-            "my_port" => {my_portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT);}
-            "other_port" => {other_portno = value.parse::<u32>().unwrap_or(DEFAULT_PORT+1);}
+            "my_port" => {my_portno = value.parse::<u16>().unwrap_or(DEFAULT_PORT);}
+            "other_port" => {other_portno = value.parse::<u16>().unwrap_or(DEFAULT_PORT+1);}
             _ => println!("Unkown key '{key}' with value '{value}' in config file")
         };
     }
@@ -178,13 +177,11 @@ pub fn listen_for_connections(config : &Config) -> Result<(), String> {
     dbg!(&bound_addr);
 
     loop {
-        let (stream, addr) : (TcpStream, SocketAddr) =
+        let (stream, _addr) : (TcpStream, SocketAddr) =
             match listener.accept() {
                 Ok(c) => c,
                 Err(e) => return Err(format!("could not accept incoming connection: {}", e.to_string()))
             };
-
-
 
         let config_copy = config.clone();
         let new_thread = spawn(move || {
@@ -329,7 +326,7 @@ pub fn send_file(stream: &mut TcpStream, filename: String, config: &Config) -> R
     let header = TransferHeader::new(&filename, file_len, OPCODE::RES).expect("Could not create transfer header");
     let mut header_bytes = bincode::encode_to_vec(&header, trans_config).expect("Could not encode response header");
 
-    header_bytes.append(&mut Vec::from(END_OF_HEADER_SYNC.clone()));
+    header_bytes.append(&mut Vec::from(END_OF_HEADER_SYNC));
 
     stream.write_all(&header_bytes).expect("Could not send request header");
 
@@ -344,7 +341,7 @@ pub fn send_file(stream: &mut TcpStream, filename: String, config: &Config) -> R
 
     let mut bytes: Vec<u8> = vec![0; TRANSFER_HEADER_MAX_SIZE];
 
-    while(stream.read(&mut *bytes).unwrap() != 0) { // wait for connection to close
+    while stream.read(&mut *bytes).unwrap() != 0 { // wait for connection to close
     }
 
     Ok(())
