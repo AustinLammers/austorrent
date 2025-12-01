@@ -1,4 +1,4 @@
 source_dir: .\source
-download_dir: .\download
+download_dir: C:\Users\austi\Downloads\austorrent_downloads
 search_period: 35
 my_port: 8080

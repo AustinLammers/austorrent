@@ -469,12 +469,12 @@ pub fn get_file_list_from(from_ip: &String, from_port: u16, config: &Config, ) -
 
     let eoh_idx = find_eoh(&recv_buf).expect("Could not find EOH");
 
-    let eoh_idx = eoh_idx + END_OF_HEADER_SYNC_SIZE;
-
     let recv_header = decode_header(&recv_buf[..eoh_idx], &trans_config);
     if recv_header.opcode != OPCODE::LSTRES {
         return Err("Server Error recieved".to_string());
     }
+
+    let eoh_idx = eoh_idx + END_OF_HEADER_SYNC_SIZE;
 
     Ok(proc_list_response(stream, &recv_buf[eoh_idx..]))
 }
@@ -507,10 +507,14 @@ fn proc_list_response(mut stream: TcpStream, response: &[u8]) -> Vec<String> {
     }
 
     let end_resp_idx = find_eoh(&buf).expect("Could not find End of response");
-    let end_resp_idx = end_resp_idx + END_OF_HEADER_SYNC_SIZE;
     buf.resize(end_resp_idx, 0);
 
-    let file_resp_string = String::from_utf8_lossy(&buf).into_owned();
+    let trans_config = bincode::config::standard()
+        .with_big_endian()
+        .with_fixed_int_encoding();
+
+    let file_resp_string: String = bincode::decode_from_slice(&buf[..], trans_config).expect("bad header").0;
+
     let file_list = file_resp_string.split(",").collect::<Vec<&str>>();
     file_list.into_iter().map(|s| s.to_string()).collect()
 }
@@ -541,9 +545,7 @@ pub fn send_file_list(stream: &mut TcpStream, config: &Config) -> Result<(), Str
            Err(_) => {}
        }
     }
-
-    // todo: make this a constant/globally configurable somehow
-    let trans_config =  bincode::config::standard().with_big_endian().with_fixed_int_encoding();
+    
     let mut list_bytes: Vec<u8> = bincode::encode_to_vec(&list_string, trans_config).expect("Could not encode list response");
     list_bytes.append(&mut Vec::from(END_OF_HEADER_SYNC));
 

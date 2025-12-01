@@ -13,7 +13,7 @@ const UDP_DISCOVERY_PORT: u16 = 8233;
 const DISCOVERY_HEADER_MAX_SIZE: usize = 128;
 const AUSTORRENT_PKT_STRING: &[u8] =
     &[0x1a, 0xcf, 0xfc, 0x1d, 0x61, 0x75, 0x73, 0x74, 0x6F, 0x72, 0x72, 0x65, 0x6E, 0x74, 0x50, 0x6B, 0x74];
-#[derive(Serialize, Deserialize, Encode, Decode)]
+#[derive(Serialize, Deserialize, Encode, Decode, Clone)]
 pub struct Peer {
     name: String,
     ip: String,
