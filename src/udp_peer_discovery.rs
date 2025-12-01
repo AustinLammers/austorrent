@@ -2,7 +2,7 @@
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread::spawn;
-use std::time::{Duration};
+use std::time::{Duration, SystemTime};
 use bincode::{Decode, Encode};
 use bincode::config::{BigEndian, Configuration, Fixint};
 use gethostname::gethostname;
@@ -13,7 +13,8 @@ const UDP_DISCOVERY_PORT: u16 = 8233;
 const DISCOVERY_HEADER_MAX_SIZE: usize = 128;
 const AUSTORRENT_PKT_STRING: &[u8] =
     &[0x1a, 0xcf, 0xfc, 0x1d, 0x61, 0x75, 0x73, 0x74, 0x6F, 0x72, 0x72, 0x65, 0x6E, 0x74, 0x50, 0x6B, 0x74];
-#[derive(Serialize, Deserialize, Encode, Decode, Clone)]
+const PEER_EXPIRATION_TIME: Duration = Duration::from_secs(60);
+#[derive(Serialize, Deserialize, Encode, Decode, Clone, PartialEq, Eq)]
 pub struct Peer {
     name: String,
     ip: String,
@@ -33,6 +34,30 @@ impl Peer {
     pub fn port(&self) -> &u16 {
         &self.port
     }
+}
+#[derive(Eq, PartialEq, Clone)]
+pub struct PeerEntry {
+    peer: Peer,
+    timestamp: SystemTime,
+}
+
+impl PeerEntry {
+    pub fn new(peer: Peer, timestamp: SystemTime, valid: bool) -> Self {
+        PeerEntry { peer, timestamp}
+    }
+
+    pub fn peer(&self) -> &Peer {
+        &self.peer
+    }
+
+    pub fn timestamp(&self) -> &SystemTime {
+        &self.timestamp
+    }
+
+    pub fn set_timestamp(&mut self, timestamp: SystemTime) {
+        self.timestamp = timestamp;
+    }
+
 }
 
 #[derive(Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
@@ -66,9 +91,9 @@ impl DiscoveryHeader {
     }
 }
 
-pub fn get_new_peer_list(port: u16, search_cadence: u32) -> Arc<Mutex<Vec<Peer>>> {
+pub fn get_new_peer_list(port: u16, search_cadence: u32) -> Arc<Mutex<Vec<PeerEntry>>> {
 
-    let peer_list: Mutex<Vec<Peer>> = Mutex::new(vec![]);
+    let peer_list: Mutex<Vec<PeerEntry>> = Mutex::new(vec![]);
 
 
     let mut_ptr = Arc::new(peer_list);
@@ -80,7 +105,7 @@ pub fn get_new_peer_list(port: u16, search_cadence: u32) -> Arc<Mutex<Vec<Peer>>
     mut_ptr
 }
 
-fn find_peers(peer_list_mut: Arc<Mutex<Vec<Peer>>>, port: u16, search_cadence: u32) {
+fn find_peers(peer_list_mut: Arc<Mutex<Vec<PeerEntry>>>, port: u16, search_cadence: u32) {
 
     let udp_socket = UdpSocket::bind(format!("{}:{UDP_DISCOVERY_PORT}", local_ip().expect("could not get local ip"))).expect("could not bind to broadcast address");
     udp_socket.set_broadcast(true).expect("could not set broadcast option");
@@ -122,7 +147,7 @@ fn decode_discovery_header(buf: &[u8], trans_config: &Configuration<BigEndian, F
     header.0
 }
 
-fn proc_peer_entry(peer_entry: Peer, peer_list_mut: Arc<Mutex<Vec<Peer>>>) -> bool {
+fn proc_peer_entry(peer_entry: Peer, peer_list_mut: Arc<Mutex<Vec<PeerEntry>>>) -> bool {
     let mut peer_list = peer_list_mut.lock().expect("could not unlock peer list for peer addition");
     let my_name = gethostname().to_str().expect("Couldn't get gethostname").to_owned().to_string();
 
@@ -130,14 +155,40 @@ fn proc_peer_entry(peer_entry: Peer, peer_list_mut: Arc<Mutex<Vec<Peer>>>) -> bo
         return false;
     }
 
-    if let Some(_) = peer_list.iter().find(|p| p.name() == peer_entry.name()) {
+    check_peer_list(&mut peer_list);
+
+    if let Some(peer) = peer_list.iter().find(|p| p.peer().name() == peer_entry.name()) {
         false
     }
     else {
+        let peer_entry = PeerEntry::new(peer_entry, SystemTime::now(), true);
         peer_list.push(peer_entry);
         true
     }
 
+}
+
+pub fn check_peer_list_mut(peer_list_mut: Arc<Mutex<Vec<PeerEntry>>>) {
+    let mut peer_list = peer_list_mut.lock().expect("could not unlock peer list for peer addition");
+    check_peer_list(&mut peer_list);
+}
+
+fn check_peer_list(peer_list: &mut Vec<PeerEntry>) {
+    let peer_list_iter = peer_list.iter_mut();
+    let mut expired_peers: Vec<PeerEntry> = vec![];
+    // find expired peers
+    for peer_entry in peer_list_iter {
+        if SystemTime::now().duration_since(peer_entry.timestamp).unwrap() > PEER_EXPIRATION_TIME {
+            expired_peers.push(peer_entry.clone());
+        }
+    }
+
+    // cull expired peers
+    for peer_entry in expired_peers {
+        peer_list.retain(|p| {
+            p != &peer_entry
+        })
+    }
 }
 
 fn send_discovery_header(udp_socket: &UdpSocket, open_port: u16, discovery_type: DiscoveryType) {

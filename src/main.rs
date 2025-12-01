@@ -1,15 +1,18 @@
 use crate::file_transfer::{
     Config, get_file_list_from, listen_for_connections, read_config_from_file,
 };
-use crate::udp_peer_discovery::{Peer, get_new_peer_list};
+use crate::udp_peer_discovery::{Peer, get_new_peer_list, PeerEntry, check_peer_list_mut};
 use std::io::Write;
 use std::ptr::null;
 use std::sync::{Arc, Mutex};
-use std::thread::{JoinHandle, spawn};
+use std::thread::{JoinHandle, spawn, sleep};
 use std::{env, io};
+use std::time::{Duration, SystemTime};
 
 pub mod file_transfer;
 mod udp_peer_discovery;
+
+const CHECK_PEERS_CADENCE: Duration = Duration::from_secs(10);
 
 const WELCOME_BANNER: &str =
     " █████╗ ██╗   ██╗███████╗████████╗ ██████╗ ██████╗ ██████╗ ███████╗███╗   ██╗████████╗
@@ -41,6 +44,14 @@ fn run(args: &[String]) -> Result<(), String> {
     });
 
     let peer_list = get_new_peer_list(configuration.my_port(), configuration.search_period());
+    let peer_checker_list = peer_list.clone();
+
+    let peer_checker = spawn(move || {
+        loop {
+            check_peer_list_mut(peer_checker_list.clone());
+            sleep(CHECK_PEERS_CADENCE);
+        }
+    });
 
     println!("{}", WELCOME_BANNER);
     println!(
@@ -69,7 +80,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn prompt_and_parse_command(
     config: &Config,
-    peer_list: Arc<Mutex<Vec<Peer>>>,
+    peer_list: Arc<Mutex<Vec<PeerEntry>>>,
 ) -> Result<(), String> {
     let mut input: String = String::new();
 
@@ -82,6 +93,10 @@ fn prompt_and_parse_command(
 
     let tokens: Vec<&str> = input.trim().split_whitespace().collect();
 
+    if tokens.len() == 0 {
+        return Ok(());
+    }
+
     match tokens[0] {
         "list" => list(tokens[1..].to_vec(), peer_list.clone(), config),
         "req" => request_file(tokens[1..].to_vec(), peer_list.clone(), config),
@@ -93,7 +108,7 @@ fn prompt_and_parse_command(
     }
 }
 
-fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<Peer>>>, config: &Config) -> Result<(), String> {
+fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<PeerEntry>>>, config: &Config) -> Result<(), String> {
     if args.len() < 1 {
         println!("Usage: list <files|peers>");
         return Ok(());
@@ -117,7 +132,7 @@ fn list(args: Vec<&str>, peer_list: Arc<Mutex<Vec<Peer>>>, config: &Config) -> R
 
 fn request_file(
     args: Vec<&str>,
-    peer_list: Arc<Mutex<Vec<Peer>>>,
+    peer_list: Arc<Mutex<Vec<PeerEntry>>>,
     config: &Config,
 ) -> Result<(), String> {
     if args.len() < 1 {
@@ -129,11 +144,11 @@ fn request_file(
     let peers = peer_list.lock().unwrap();
     let mut sel_peer: Option<&Peer> = None;
     for peer in peers.iter() {
-        match get_file_list_from(&*peer.ip(), *peer.port(), &config) {
+        match get_file_list_from(&*peer.peer().ip(), *peer.peer().port(), &config) {
             Ok(file_list) => {
                 for file_name in file_list {
                     if file_name == args[0] {
-                        sel_peer = Some(peer);
+                        sel_peer = Some(peer.peer());
                         break;
                     }
                 }
@@ -161,7 +176,7 @@ fn request_file(
     Ok(())
 }
 
-fn list_files(peer_list: Arc<Mutex<Vec<Peer>>>, config: &Config) {
+fn list_files(peer_list: Arc<Mutex<Vec<PeerEntry>>>, config: &Config) {
 
     static PRINT_MUT: Mutex<()> = Mutex::new(());
     let mut threads: Vec<JoinHandle<()>> = vec![];
@@ -180,10 +195,10 @@ fn list_files(peer_list: Arc<Mutex<Vec<Peer>>>, config: &Config) {
         let print_mut = Arc::new(&PRINT_MUT);
 
         let thread = spawn(move || {
-            match get_file_list_from(&*peer_copy.ip(), *peer_copy.port(), &config_copy) {
+            match get_file_list_from(&*peer_copy.peer().ip(), *peer_copy.peer().port(), &config_copy) {
                 Ok(file_list) => {
                     print_mut.lock().unwrap();
-                    println!("Available on {}:", peer_copy.name());
+                    println!("Available on {}:", peer_copy.peer().name());
 
                     for file in file_list {
                         println!("\t{}", file);
@@ -202,7 +217,7 @@ fn list_files(peer_list: Arc<Mutex<Vec<Peer>>>, config: &Config) {
 
 }
 
-fn list_peers(peer_list: Arc<Mutex<Vec<Peer>>>) {
+fn list_peers(peer_list: Arc<Mutex<Vec<PeerEntry>>>) {
     let list = peer_list.lock().unwrap();
     if list.len() == 0 {
         println!("No peers found on this network");
@@ -210,6 +225,6 @@ fn list_peers(peer_list: Arc<Mutex<Vec<Peer>>>) {
     }
     println!("Available peers:");
     for peer in list.iter() {
-        println!("\t{} at address '{}:{}'", peer.name(), peer.ip(), peer.port());
+        println!("\t{} at address '{}:{}'", peer.peer().name(), peer.peer().ip(), peer.peer().port());
     }
 }
