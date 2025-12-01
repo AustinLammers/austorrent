@@ -93,8 +93,6 @@ impl Config {
         let source_path = PathBuf::from(&source_dir);
 
         if download_path.exists() && (source_dir == "" || source_path.exists()) {
-            dbg!(&download_path);
-            dbg!(&source_path);
             Ok(Config {
                 source_dir: source_path,
                 download_dir: download_path,
@@ -126,7 +124,7 @@ impl Config {
 }
 
 pub fn read_config_from_file() -> Result<Config, String> {
-    let config_file_contents = match fs::read_to_string("./config.txt") {
+    let config_file_contents = match fs::read_to_string("C:\\austorrent\\.config.txt") {
         Ok(file) => file,
         Err(_) => return Err(String::from("File not found")),
     };
@@ -174,7 +172,7 @@ fn parse_config_contents(config_contents: String) -> Result<Config, String> {
         Err(err) => return Err(err),
     };
 
-    dbg!(&config);
+
 
     Ok(config)
 }
@@ -192,7 +190,7 @@ pub fn listen_for_connections(config: &Config) -> Result<(), String> {
     };
 
     let bound_addr = listener.local_addr().expect("could not get local address");
-    //dbg!(&bound_addr);
+
 
     loop {
         let (stream, _addr): (TcpStream, SocketAddr) = match listener.accept() {
@@ -234,7 +232,7 @@ fn handle_connection(mut stream: TcpStream, config: &Config) {
         }
     }
 
-    println!("Connection with {} closed.", stream.peer_addr().unwrap());
+    //println!("Connection with {} closed.", stream.peer_addr().unwrap());
 }
 
 fn find_eoh(buf: &[u8]) -> Result<usize, String> {
