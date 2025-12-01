@@ -1,5 +1,4 @@
-source_dir: .\source\
+source_dir: .\source
 download_dir: .\download
 search_period: 35
 my_port: 8080
-other_port: 88
